@@ -45,6 +45,28 @@ func TestConvertToDomainData_EvicSim_Malformed(t *testing.T) {
 	_ = convertToDomainData("not json")
 }
 
+// Requests that are not a write have no value: they give an empty name, not a panic.
+func TestConvertToDomainData_EvicSim_RequestsThatAreNotWrites(t *testing.T) {
+	for _, in := range []string{
+		`{"action":"subscribe"}`,
+		`{"action":"read","path":"VehSpd"}`,
+		`{"path":"VehSpd"}`,
+		`{"path":"VehSpd","value":5}`,
+		`{"path":5,"value":"1"}`,
+		`[]`,
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("convertToDomainData(%s) panicked: %v", in, r)
+				}
+			}()
+			if got := convertToDomainData(in); got.Name != "" {
+				t.Errorf("convertToDomainData(%s) = %+v; want an empty name", in, got)
+			}
+		}()
+	}
+}
 // TestFileExists_EvicSim covers the path-exists check.
 func TestFileExists_EvicSim(t *testing.T) {
 	dir := t.TempDir()

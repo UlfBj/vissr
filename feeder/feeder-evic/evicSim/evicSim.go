@@ -130,6 +130,9 @@ func serverSession(conn *websocket.Conn, serverChannel chan DomainData) {
 		payload := string(msg)
 		utils.Info.Printf("%s request: %s, len=%d", conn.RemoteAddr(), payload, len(payload))
 		domainData := convertToDomainData(payload)
+		if domainData.Name == "" {
+			continue // not a write request, or malformed
+		}
 
 		serverChannel <- domainData
 	}
@@ -144,8 +147,19 @@ func convertToDomainData(message string) DomainData { // {"path":"x.y.z", "value
 		domainData.Name = ""
 		return domainData
 	}
-	domainData.Name = messageMap["path"].(string)
-	domainData.Value = messageMap["value"].(string)
+	// Messages that are not a write, e.g. {"action":"subscribe"} or {"action":"read","path":"X"}
+	// from a feeder that has the actions (feederv4 with vehIfMgr_evic), have no value. They give
+	// an empty name, which the caller ignores, instead of a panic.
+	name, ok := messageMap["path"].(string)
+	if !ok {
+		return domainData
+	}
+	value, ok := messageMap["value"].(string)
+	if !ok {
+		return domainData
+	}
+	domainData.Name = name
+	domainData.Value = value
 	return domainData
 }
 
