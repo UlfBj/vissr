@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Version** | 1.1.0 |
+| **Version** | 1.2.0 |
 | **Status** | Draft, derived from the VISSR reference implementation (release v3.3.0), with the deviations D2-D4, D6, D7, D9-D12 and D14-D18 of that release corrected, and D13 corrected for all state storages but Apache IoTDB, see [Annex B](#annex-b-implementation-notes-and-known-deviations-in-v330-informative) |
 | **Copyright** | (C) 2026 Ford Motor Company. Licensed under the license in the LICENSE file of this repository. |
 
@@ -57,7 +57,7 @@ conversion between the vehicle and VSS data domains.
 Version 1.1.0 specifies the interface as it is realized by the VISSR server and the VISSR feeder template
 `feeder/feeder-template/feederv4`, for the VISS **Data** information type, that is signal values that are read, written
 and subscribed to.
-It also specifies the interface between the feeder template and the *vehicle client* that a developer adds to it
+It also specifies the interface between the feeder template and the *vehicle interface manager* (the vehicle client) that a developer adds to it
 ([section 8.4.1](#841-vehicle-client-interface-implementation)).
 The following are out of scope for 1.1.0:
 
@@ -87,8 +87,8 @@ JSON examples are formatted for readability; on the wire a message is a single l
 |------|---------|
 | **Server** | The VISSR server. The part that is visible on the southbound side is the *service manager* (`serviceMgr`). |
 | **Feeder** | A software component that moves data between the vehicle's native data domain and the VSS domain, using the state storage and the server-feeder channel. |
-| **Feeder template** | The VISSR feeder `feeder/feeder-template/feederv4`. It is a complete feeder, except that the connection to the vehicle is simulated, and that part is meant to be replaced. |
-| **Vehicle client** | The part of a feeder that exchanges data with the vehicle's own interface (CAN, FlexRay, ...). In the feeder template it is the only vehicle specific part, see [section 8.4.1](#841-vehicle-client-interface-implementation). |
+| **Feeder template** | The VISSR feeder `feeder/feeder-template/feederv4`. It is a complete feeder, except that the connection to the vehicle is left to the vehicle interface manager, which is replaceable. |
+| **Vehicle interface manager** | The part of a feeder that exchanges data with the vehicle's own interface (CAN, FlexRay, ...), also called the vehicle client. In the feeder template it is the only vehicle specific part, and it is replaceable, see [section 8.4.1](#841-vehicle-client-interface-implementation). |
 | **State storage** | A database that holds the latest value of every signal, together with the time it was written. Also called data store. |
 | **Signal** | A leaf node in a VSS (or other HIM) tree, identified by its dot-separated path. |
 | **Datapoint** | A value and the timestamp of that value, see [section 3.3](#33-datapoint). |
@@ -927,8 +927,8 @@ The feeder template (`feeder/feeder-template/feederv4`) realizes the following, 
 
 ##### 8.4.1.2 The interface
 
-The vehicle client is a function that the template starts as a goroutine, and which the template connects to the rest of the feeder with two Go channels.
-Its signature is the following, where `FeederMap` is the type of an entry of the map file, which the vehicle client may ignore:
+The vehicle client, or vehicle interface manager, is a function that the template starts as a goroutine, and which the template connects to the rest of the feeder with two Go channels.
+Its signature is the following, where `FeederMap` is the type of an entry of the map file, which the vehicle client may ignore. The map file is not read if the feeder is started with the option `-n`, `fMap` is then empty:
 
 ```go
 func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, outputChan chan DomainData)
@@ -937,17 +937,32 @@ func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, output
 The unit of data on both channels is
 ```go
 type DomainData struct {
-    Name  string // the name of the signal
-    Value string // the value of the signal, always a string
+    Name   string // the name of the signal
+    Value  string // the value of the signal, always a string
+    Action string // "" (write or report), "read" or "subscribe"
 }
 ```
+
+The **action** tells what a message on `outputChan` is. A message on `inputChan` always has the empty action, it is a report.
+
+| Action | On `outputChan` (feeder to vehicle) | On `inputChan` (vehicle to feeder) |
+|--------|-------------------------------------|------------------------------------|
+| `""` (write) | **Write:** set the signal `Name` to `Value`. This is how a Set request of a client reaches the vehicle. | **Report:** the signal `Name` has the value `Value`. |
+| `"read"` | **Read:** report the value of the signal `Name` now. `Value` is empty. | not used |
+| `"subscribe"` | **Subscribe:** report all the signals that the vehicle side has access to. `Name` and `Value` are empty. | not used |
+
+The feeder sends one subscribe, when it has started. After that the vehicle side decides, on its own, which signals to report and how often, and it reports the changes.
+This makes the vehicle side as little intrusive as possible: it needs no knowledge of the signals that the feeder is interested in, and it is not asked for values at a pace that is set by someone else.
+Until it is subscribed to, a vehicle interface manager SHOULD report nothing. It SHOULD report the current value of each signal when it is subscribed to, so that a Get request gets a value at once.
+Read is for a manager that has a need to read a signal on request, e.g. when the capture period of a signal, which a later version of the conversion file has, says so. The feeder in this version does not send it,
+so a manager that cannot read on request can ignore it.
 
 | Channel | Direction | The vehicle client | `Name` is | `Value` is | Capacity |
 |---------|-----------|--------------------|-----------|------------|----------|
 | `inputChan` | vehicle to feeder | **sends** on it | the name of the signal in the **vehicle domain** | the value in the vehicle domain, in the vehicle domain's units | 3 |
 | `outputChan` | feeder to vehicle | **receives** from it | the name of the signal in the **vehicle domain** | the value in the vehicle domain, in the vehicle domain's units | 3 |
 
-The names are the ones of the *vehicle domain* in both directions, the template converts to and from the VSS names and values.
+The names are the ones of the *vehicle domain* in both directions, the template converts to and from the VSS names and values, unless it is started with the option `-n`, see below.
 Note that the channel names are those of the feeder: *input* is what comes into the feeder from the vehicle.
 There is no timestamp, the feeder sets it when it writes to the state storage ([section 3.3](#33-datapoint)).
 There is no error channel.
@@ -963,6 +978,10 @@ What the template does with the data between the channels and the server side:
 | VSS to vehicle | a `set` message for a signal in the scope of the feeder, and in the map file | The vehicle client gets `Name` as the vehicle domain name, and the converted `Value`. |
 | VSS to vehicle | a signal in the scope, but a value that cannot be converted, or a signal that is not in the map file | The vehicle client gets a `Value` that begins with `viss-inline:`. `Name` is the vehicle name or, for a signal that is not in the map file, the VSS path. |
 | both | no map file, or one without entries | No conversion: names and values are passed on as they are. |
+| both | the feeder is started with the option `-n` | No conversion: the *map and scale* function is not used, and names and values are passed on as they are. The vehicle client then gets, and gives, VSS names and values. The map file and the scaling file are not read. |
+
+**The option `-n` (no conversion).** It is for a vehicle side that already has the VSS names and values, or for a simulation that uses data in the VSS format.
+The vehicle client does not change: it exchanges names and values with the feeder, and which domain they belong to is decided by the option.
 
 The map file has an entry for each signal in *both* directions, with the VSS path and with the vehicle name, so a name that is given in the wrong domain is converted the wrong way.
 
@@ -973,8 +992,9 @@ The map file has an entry for each signal in *both* directions, with the VSS pat
 1. The vehicle client MUST read `outputChan` for as long as the feeder runs, also when it has nothing to send.
    The feeder handles both directions in one loop. If nothing reads `outputChan`, the loop stops after a few messages and then the
    feeder neither gets data from the vehicle nor handles any more Set requests.
-2. The vehicle client MUST discard a message from `outputChan` that has an empty `Name`, or a `Value` that begins with `viss-inline:`
+2. The vehicle client MUST discard a write message from `outputChan` (the empty action) that has an empty `Name`, or a `Value` that begins with `viss-inline:`
    ([section 3.4.1](#341-in-line-error-values)). It is a request that could not be converted, and it MUST NOT be sent to the vehicle.
+   A message with the action subscribe or read has no value, and is not discarded for that.
 3. The vehicle client SHOULD NOT assume that the Set is performed when it has been sent to the vehicle: the vehicle may refuse it, or perform it later.
    The state storage is updated when the vehicle reports the value, see requirement 9.
 4. The vehicle client SHOULD send the messages to the vehicle in the order it received them. The template delivers them in the order that the
@@ -984,7 +1004,7 @@ The map file has an entry for each signal in *both* directions, with the VSS pat
 
 5. The vehicle client MUST send on `inputChan` and receive from `outputChan` in different goroutines, or else send without blocking
    (a `select` with a `default`) and then drop what does not fit. The feeder's loop blocks when it sends to the vehicle client while the client is blocked on a send to the
-   feeder. A vehicle client that has a single goroutine with a blocking send stops the feeder in this way.
+   feeder. A vehicle client that has a single goroutine with a blocking send stops the feeder in this way. `runVehicleInterfaceMgr` is built this way.
 6. The vehicle client MUST send the name of the signal as it is written in the *vehicle domain column* of the map file. It SHOULD NOT send a name
    that is not in the map file, since the template then writes it to the state storage as it is (D20). A vehicle signal that has no VSS signal is simply not sent.
 7. The vehicle client MUST send the value as a string, in the vehicle domain's representation that the scaling file expects:
@@ -998,23 +1018,55 @@ The map file has an entry for each signal in *both* directions, with the VSS pat
 10. The vehicle client MUST NOT close either channel.
     Until the server has connected to the feeder (a few seconds after registration, [section 5.5](#55-connection)) the feeder
     cannot write to the state storage, and it takes only a few messages from `inputChan` before it stops reading it. A vehicle client that sends
-    in this period, as it does if the vehicle reports constantly, is therefore held up by a blocking send (which is fine, in a goroutine of its own, requirement 5)
-    and loses what it sends with a non-blocking send, which is also fine, since the current values are sent again.
+    in this period, as it does if the vehicle reports constantly, is therefore held up by a blocking send (which is fine, in a goroutine of its own, requirement 5),
+    and the reports wait. A client that sends without blocking loses what it sends, which is also fine, since the current values are sent again.
+11. The vehicle client SHOULD NOT report anything before it has got the subscribe, and it SHOULD report the current value of each signal when it has got it ([8.4.1.2](#8412-the-interface)).
+    It MAY get more than one subscribe from a feeder that restarts a connection, and then treats them as one.
 
 A vehicle signal that becomes unavailable is not reported, as there is no error channel in this version. The last value then stays in the state storage with its old timestamp ([section 7.5](#75-lifecycle)).
 
 ##### 8.4.1.4 How to add a vehicle client to the template
 
-1. Copy the directory `feeder/feeder-template/feederv4` to a directory of your own.
-2. Replace the function `initVehicleInterfaceMgr` in `feederv4.go`, which is a simulator, by one that has the same signature, and the behavior that is described above.
-   The rest of the template, including `main`, is then used as it is. The simulator's helper functions may be removed or left, they are not called any more.
-3. Create the map and scaling files with the [Domain Conversion Tool](../tools/DomainConversionTool) and give them to the feeder with `-m` and `-s`.
-   If the vehicle client already delivers VSS names and values, run the feeder without map file, and no conversion is done.
-4. Give the feeder a name and a scope in `feederConfig.json` (`-c`, [section 5.4](#54-feeder-scope)), and give it the same state storage as the server (`-d`, `-f`, [section 4.5](#45-adding-a-state-storage)).
-   Leave `-i` at its default value `internal`, the other value is for a simulation that uses a file with VSS data.
-5. Start the state storage, then the server, and then the feeder. The template registers once, so the server must be running ([section 7.5](#75-lifecycle), and D19 in [B.2](#b2-known-deviations-from-the-specified-behavior)).
+The feeder template is made so that the vehicle client is replaced without changing the feeder. `feederv4.go` is the same for all vehicle interfaces. A vehicle client is one file, `vehIfMgr_xxx.go`,
+where xxx tells which interface it supports, in the feeder directory. The alternatives are kept in directories `vehIfMgr_xxx` next to it, each with the files that it needs, and one of them is in use at a time, as its `.go` files are in the feeder directory.
 
-A skeleton of a vehicle client follows. The functions `openVehicleBus` and the methods of `vehicleBus` are the vehicle specific parts that are to be written, the rest realizes the requirements above.
+| Alternative | Vehicle interface |
+|-------------|-------------------|
+| `vehIfMgr_sim` | A simulated vehicle, with trip data in the vehicle native format or in the VSS format. In use as delivered. |
+| `vehIfMgr_evic` | An external node, written in any language, over WebSocket (the model of feeder-evic). A template node in Python is included. |
+
+To add a vehicle client for another vehicle interface:
+1. Create a directory `feeder/feeder-template/feederv4/vehIfMgr_xxx` with a file `vehIfMgr_xxx.go`, and a `go.mod` (copy one of the existing) so that the go tool does not build it as a part of the feeder. A copy of `vehIfMgr_sim` is a good start.
+2. In the file, implement the vehicle specific part as a `vehicleBus` (below), and the two functions `initVehicleInterfaceMgr` and `RegisterVehIfMgrFlags` that the feeder calls. The rest of the template, including `main` and the file `vehiclebus.go`
+   that connects the bus to the channels, is used as it is. `RegisterVehIfMgrFlags` is called before the command line is parsed, so that the vehicle client can add options of its own, e.g. the address of the vehicle interface. It returns a function
+   that is called after the parsing, with which the client reads the values of its options.
+3. Make it the one in use: `go run ./feeder/feeder-template/vehifmgrctl use xxx`, which copies the `.go` files of the directory into the feeder directory, and removes those of the previous one. It can also be done by hand. The tool also lists
+   the alternatives (`list`), checks that the one in use is the same as in its directory (`verify`), and vets and tests every alternative in a temporary copy (`check`), which is what the CI does.
+4. Create the map and scaling files with the [Domain Conversion Tool](../tools/DomainConversionTool) and give them to the feeder with `-m` and `-s`.
+   If the vehicle client already delivers VSS names and values, start the feeder with `-n` (no conversion), and no map or scaling file is needed.
+5. Give the feeder a name and a scope in `feederConfig.json` (`-c`, [section 5.4](#54-feeder-scope)), and give it the same state storage as the server (`-d`, `-f`, [section 4.5](#45-adding-a-state-storage)).
+6. Start the state storage, then the server, and then the feeder. The template registers once, so the server must be running ([section 7.5](#75-lifecycle), and D19 in [B.2](#b2-known-deviations-from-the-specified-behavior)).
+
+The vehicle specific part is a `vehicleBus`. The feeder template has the function `runVehicleInterfaceMgr(bus, inputChan, outputChan)` in `vehiclebus.go`, which does the rest: it reads `outputChan` in the goroutine that it is called from,
+and `Receive` in a goroutine of its own, which meets requirements 2 and 5, and it turns the actions into calls of the bus. A vehicle client is therefore a bus, and a few lines:
+
+```go
+// vehicleBus is what a vehicle client implements. It is in vehiclebus.go.
+type vehicleBus interface {
+	// Receive blocks until the vehicle reports a signal. ok is false when the bus is closed.
+	Receive() (data DomainData, ok bool)
+	// Write requests the vehicle to set the signal to the value.
+	Write(data DomainData)
+	// Read requests the vehicle to report the signal now.
+	Read(name string)
+	// Subscribe tells the vehicle to report all its signals, at the pace of its own choice.
+	Subscribe()
+	// Close stops the bus.
+	Close()
+}
+```
+
+A skeleton of a vehicle client, `vehIfMgr_xxx.go`, follows. The type `myBus` is the vehicle specific part that is to be written, the rest is the same for all.
 
 ```go
 package main
@@ -1022,62 +1074,58 @@ package main
 import (
 	"errors"
 	"os"
-	"strings"
 
+	"github.com/akamensky/argparse"
 	"github.com/covesa/vissr/utils"
 )
 
-// vehicleBus is the vehicle specific part, e.g. a CAN or a FlexRay interface.
-type vehicleBus interface {
-	// Read blocks until the vehicle reports a signal, and returns its vehicle domain name and value.
-	Read() (name string, value string, err error)
-	// Write requests the vehicle to set the signal to the value.
-	Write(name string, value string) error
+var vehicleAddress string
+
+// RegisterVehIfMgrFlags adds the options of this vehicle client, if it has any.
+func RegisterVehIfMgrFlags(parser *argparse.Parser) func() {
+	address := parser.String("", "vehicleaddress", &argparse.Options{Required: false, Help: "Address of the vehicle interface", Default: "can0"})
+	return func() { vehicleAddress = *address }
 }
 
-// openVehicleBus connects to the vehicle interface. To be written.
-func openVehicleBus() (vehicleBus, error) {
+// myBus is the vehicle specific part, e.g. a CAN or a FlexRay interface. To be written.
+type myBus struct{}
+
+func openVehicleBus(address string) (*myBus, error) {
 	return nil, errors.New("openVehicleBus is not implemented")
 }
 
+// Receive blocks until the vehicle reports a signal. After Subscribe it reports all the signals that it has access to,
+// at its own pace. The name is the vehicle domain name, as written in the vehicle domain column of the map file.
+func (b *myBus) Receive() (DomainData, bool) { /* ... */ return DomainData{}, false }
+func (b *myBus) Write(data DomainData)       { /* ... the vehicle reports the result by a new value, which Receive returns */ }
+func (b *myBus) Read(name string)            { /* ... or leave it, as the feeder does not send it in this version */ }
+func (b *myBus) Subscribe()                  { /* ... start to report all signals */ }
+func (b *myBus) Close()                      { /* ... */ }
+
 func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, outputChan chan DomainData) {
-	bus, err := openVehicleBus()
+	bus, err := openVehicleBus(vehicleAddress)
 	if err != nil {
 		utils.Error.Printf("initVehicleInterfaceMgr: cannot open the vehicle interface, err = %s", err)
 		os.Exit(1)
 	}
-	go func() { // vehicle to feeder: a goroutine of its own, so that outputChan is always read
-		for {
-			name, value, err := bus.Read()
-			if err != nil {
-				utils.Error.Printf("initVehicleInterfaceMgr: read from the vehicle failed, err = %s", err)
-				return // or reconnect
-			}
-			inputChan <- DomainData{Name: name, Value: value}
-		}
-	}()
-	for out := range outputChan { // feeder to vehicle
-		if len(out.Name) == 0 || strings.HasPrefix(out.Value, utils.InlineErrorPrefix) {
-			continue // a Set request that could not be converted, it must not reach the vehicle
-		}
-		if err := bus.Write(out.Name, out.Value); err != nil {
-			utils.Error.Printf("initVehicleInterfaceMgr: write to the vehicle failed, err = %s", err)
-		}
-	}
+	runVehicleInterfaceMgr(bus, inputChan, outputChan)
 }
 ```
 
-Requirement 5 is met by the reader being a goroutine of its own, and requirement 2 by the check in the loop.
-A vehicle interface where a write may take a long time should do the writes in a goroutine of their own as well,
-with a queue, so that `outputChan` is read at a steady pace.
+`Write` returns at once and must not wait for the vehicle: a vehicle interface where a write may take a long time should do it in a goroutine of its own, with a queue, so that `outputChan` is read at a steady pace.
+The requirements of 8.4.1.3 that are for the part that connects the bus to the channels, 1, 2 and 5, are met by `runVehicleInterfaceMgr`, and the others by the bus.
 
+A vehicle client that does not use `runVehicleInterfaceMgr`, e.g. one that is written in another way, implements `initVehicleInterfaceMgr` and the requirements itself.
+A vehicle client in another language than Go is the `vehIfMgr_evic` alternative. Its node follows the wire protocol that is in the README of that directory, and nothing of the feeder.
 ##### 8.4.1.5 Testing a vehicle client
 
-- Test it without the server by calling `initVehicleInterfaceMgr` in a test with two channels of capacity 3, and a fake `vehicleBus`.
-  Check that it drops `viss-inline:` messages, that it still reads `outputChan` while it is blocked sending on `inputChan` (let nothing read the other side), and that it passes signals both ways.
+- Test the bus on its own, and through `runVehicleInterfaceMgr` with two channels of capacity 3. `vehiclebus_test.go` in the template has a fake bus and tests that `runVehicleInterfaceMgr` routes subscribe,
+  read and write, drops write messages that could not be converted (`viss-inline:`), reads `outputChan` also when nothing reads `inputChan`, and passes signals both ways.
+- Test it with the map and scale function (`runFeederLoop`) and the real map and scaling files, as `vehIfMgr_sim_loop_test.go` does, for a vehicle client that delivers data in the vehicle native format,
+  and with the option `-n` for one that delivers VSS data.
 - Test the conversion with `convertDomainData` and the real map and scaling files, which is the same code that the feeder runs.
+- `go run ./feeder/feeder-template/vehifmgrctl check xxx` vets and tests the alternative in a temporary copy of the feeder directory, without changing the feeder directory.
 - Test the whole stack with the server, and a client that does a Get, a Subscribe with a `change` filter, and a Set ([section 8.7](#87-testing-a-feeder)).
-
 ### 8.5 Data conversion
 
 Conversion between the vehicle domain and VSS is the responsibility of the feeder, and is not visible in the southbound API:
@@ -1104,7 +1152,7 @@ is reported with the in-line error `viss-inline:Data-conversion-failed` ([sectio
 
 ### 8.7 Testing a feeder
 
-- A feeder can be tested against the server without a vehicle by using the feeder's built in simulator, and a client.
+- A feeder can be tested against the server without a vehicle by using the simulated vehicle of the template (`vehIfMgr_sim`), and a client.
   `runstack.sh` in the repository root starts the server and one or two feederv4 instances.
 - To test the server-feeder channel in isolation, use `socat` or `nc -U`: listen on a socket file, send a registration request to the
   registration socket, and send and observe messages on the channel. Remember the line feed at the end of every message.
@@ -1122,8 +1170,9 @@ The specification uses [semantic versioning](https://semver.org/) `MAJOR.MINOR.P
   that implements `X.Z`, for the features that both have.
 - A **MAJOR** change is not backward compatible.
 
-This document is version **1.1.0**. Versions 1.0.0 and 1.1.0 have no version negotiation, a component cannot find out the version of the other.
-Version 1.1.0 adds [section 8.4.1](#841-vehicle-client-interface-implementation) and the text that refers to it. The messages and the data model of 1.0.1 are unchanged.
+This document is version **1.2.0**. Versions 1.0.0 to 1.2.0 have no version negotiation, a component cannot find out the version of the other.
+Version 1.1.0 added [section 8.4.1](#841-vehicle-client-interface-implementation). Version 1.2.0 extends the interface of the vehicle interface manager with the operations *read* and *subscribe*,
+adds the option `-n` of the feeder template, and changes how a vehicle interface manager is selected. The messages and the data model of 1.0.1 are unchanged.
 
 ### 9.2 Rules for extension
 

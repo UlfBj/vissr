@@ -38,6 +38,57 @@ The current logic used by the feederv4 supports any tree/branch to be defined as
 but it does not support the exclusion of parts of the tree/branch.
 This will be added at some later point.
 
+## The vehicle interface manager
+The feeder is the same for all vehicles. The part that is specific to how the data is read from, and written to, the vehicle is the *vehicle interface manager*,
+and it is the one part that is replaced when the feeder is adapted to a vehicle. It is described in section 8.4.1 of the
+[southbound API specification](../../../viss-southbound-api/viss-southbound-api.md).
+
+Each alternative is stored in a directory of its own, `vehIfMgr_xxx`, where xxx tells which interface it supports, together with the files that it needs:
+
+| Alternative | What it is |
+|-------------|------------|
+| `vehIfMgr_sim` | A simulated vehicle. It replays a trip data file, or generates random data for the signals of the map file. This is the one that is in use as delivered. |
+| `vehIfMgr_evic` | An External Vehicle Interface Client. The vehicle interface is a separate program, a node, that can be written in any language, and it talks to the feeder over WebSocket. A template node in Python is included. |
+
+The alternative that is in use is the one whose Go files are in the feeder directory, as `vehIfMgr_xxx.go` and its test file. `feederv4.go` is the same for all of them,
+it does not have to be edited to change alternative. To change, copy the `.go` files of the alternative from its directory into this directory, and remove the ones of the previous alternative,
+or let the tool do it, from the root of the repository:
+```
+go run ./feeder/feeder-template/vehifmgrctl list          # the alternatives, and the one in use
+go run ./feeder/feeder-template/vehifmgrctl use evic      # make evic the one in use
+go run ./feeder/feeder-template/vehifmgrctl verify        # the files in use are those in the directory of the alternative?
+go run ./feeder/feeder-template/vehifmgrctl check         # vet and test every alternative, in a temporary copy
+```
+`use` does not overwrite a file that you have changed, unless it is given the option `-f`. Develop your own alternative as a copy of one of these, in a directory `vehIfMgr_xxx`,
+with a file `vehIfMgr_xxx.go`. Each directory has a `go.mod` so that the go tool does not take the files in it for a part of the feeder.
+
+An alternative has the function `initVehicleInterfaceMgr`, and the function `RegisterVehIfMgrFlags` with which it adds the command line options that it needs. The part that is the same for all alternatives
+(`vehiclebus.go`) connects a vehicle bus, which is what the alternative implements, to the channels of the feeder, and is not replaced.
+
+The vehicle interface has three operations, and the feeder uses them as follows:
+
+| Operation | Meaning |
+|-----------|---------|
+| write | set the signal to the value. This is how the Set requests of clients reach the vehicle. |
+| read | report the value of the signal now. |
+| subscribe | report all the signals that the vehicle side has access to. The vehicle side decides which signals to report, and how often. The feeder subscribes once, at startup. |
+
+Subscribe makes the vehicle side as little intrusive as possible, as it needs no knowledge of the signals that the feeder is interested in. The simulation is silent until it is subscribed to.
+
+### No conversion, option -n
+The feeder converts the names and values between the vehicle domain and the VSS domain, with the map file (`-m`) and the scaling file (`-s`). With the option `-n` this *map and scale* function is not used.
+The vehicle interface manager then exchanges VSS names and values with the feeder, and the map and scaling files are not read. This is what is wanted when the vehicle side already delivers VSS data.
+The simulation can therefore replay both kinds of trip data: a file in the vehicle native format as it is (the default), and a file in the VSS format together with `-n`.
+
+The trip data files of `vehIfMgr_sim` are
+| File | Content |
+|------|---------|
+| `tripdata-native.json` | A trip in the vehicle native format: the vehicle signal names and values of the example map file `VssVehicle.cvt`. Use it without `-n`. |
+| `tripdata-vss-mapped.json` | The same trip in the VSS format. Use it with `-n`. |
+| `tripdata-vss.json`, `speed-sawtooth-vss.json`, `truck-trailer-sim-vss.json` | Examples in the VSS format, for use with `-n`. |
+
+Example: `./feederv4 -t vehIfMgr_sim/tripdata-native.json` and `./feederv4 -n -t vehIfMgr_sim/tripdata-vss-mapped.json` give the same data in the state storage.
+A test checks that the two files are the same trip.
 The runstack.sh bash script is updated to support registration of or or two feeders.
 The case wih two feeders is showing a scenario where a truck has Vehicle and Trailer1 trees and a corresponding Vehicle and Trailer1 feeders.
 
