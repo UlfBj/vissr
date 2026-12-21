@@ -30,7 +30,7 @@ startme() {
 	cd ../../../
 	sleep 1s
 	echo "Starting feederv4"
-	screen -S feederv4 -dm bash -c "pushd feeder/feeder-template/feederv4 && ./feederv4 -i vssjson -t speed-sawtooth.json &> ./logs/feederv4-log.txt && popd"
+	screen -S feederv4 -dm bash -c "pushd feeder/feeder-template/feederv4 && ./feederv4 -n -t vehIfMgr_sim/speed-sawtooth-vss.json &> ./logs/feederv4-log.txt && popd"
 
 	sleep 2s
 	echo "Building testClient..."

@@ -9,12 +9,11 @@
 *
 * Coverage tests for the testable pure functions in feederv4:
 * fileExists, deSerializeUInt, inFeederScope, splitToDomainDataAndTs,
-* getSimulatorContainer, makeDataPoint, calcInputValue, incDpIndex,
 * enumConversion, linearConversion.
 *
 * The goroutine / network / SQL-bound entry points (udsReader,
 * udsWriter, initVSSInterfaceMgr, initVehicleInterfaceMgr,
-* feederRegister, statestorageSet, simulateInput, selectRandomInput,
+* feederRegister, statestorageSet,
 * main) need a running server, redis/memcache/sqlite, or non-
 * deterministic state; they are exercised by runtest.sh integration
 * and are not unit-tested here.
@@ -126,43 +125,6 @@ func TestSplitToDomainDataAndTs_ServerFormat(t *testing.T) {
 	}
 }
 
-// TestMakeDataPoint constructs a DomainData from a path/value pair.
-func TestMakeDataPoint(t *testing.T) {
-	got := makeDataPoint("Vehicle.Speed", "55")
-	if got.Name != "Vehicle.Speed" {
-		t.Fatalf("Name = %q; want Vehicle.Speed", got.Name)
-	}
-	if got.Value != "55" {
-		t.Fatalf("Value = %q; want 55", got.Value)
-	}
-}
-
-// TestCalcInputValue cycles through values supplied by the simulator.
-func TestCalcInputValue(t *testing.T) {
-	// The function takes iteration + value-string; the exact algorithm
-	// is opaque, but it must be deterministic for a given (i, v).
-	a := calcInputValue(0, "10")
-	b := calcInputValue(0, "10")
-	if a != b {
-		t.Fatalf("calcInputValue not deterministic: %q != %q", a, b)
-	}
-}
-
-// TestIncDpIndex wraps the DP-index counter.
-func TestIncDpIndex(t *testing.T) {
-	// Should monotonically increase or wrap; exact semantics
-	// implementation-defined. We just assert it's deterministic and
-	// returns a sensible (non-negative) value.
-	got := incDpIndex(0)
-	if got < 0 {
-		t.Fatalf("incDpIndex(0) = %d; want >= 0", got)
-	}
-	// Same input must give same output.
-	if incDpIndex(0) != got {
-		t.Fatalf("incDpIndex not deterministic")
-	}
-}
-
 // TestEnumConversion maps between VSS enum values via the enum object.
 // enumObj keys are VSS-domain values, enumObj values are vehicle-domain
 // values (see enumConversion's doc comment). north2SouthConv=true takes
@@ -245,7 +207,4 @@ func TestLinearConversion_BadInput(t *testing.T) {
 //   - udsReader, udsWriter — inline goroutine loops driving channels.
 //     Extract the per-message dispatch into a function taking a
 //     decoded message and we can test it.
-//   - simulateInput, selectRandomInput, getRandomVssfMapIndex —
-//     non-deterministic (use math/rand). Inject a *rand.Rand and we
-//     can seed it for testing.
 //   - main — entry point.

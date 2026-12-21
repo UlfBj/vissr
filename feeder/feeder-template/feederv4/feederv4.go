@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -26,8 +25,8 @@ import (
 	"github.com/akamensky/argparse"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/covesa/vissr/utils"
-	"github.com/go-redis/redis"
 	"github.com/covesa/vissr/utils/sqlitedb"
+	"github.com/go-redis/redis"
 )
 
 // mapString returns m[key] as a string. Returns "", false on absent, nil, or wrong type.
@@ -45,23 +44,21 @@ func mapString(m map[string]interface{}, key string) (string, bool) {
 	return s, true
 }
 
+// The actions of the messages on the channels to and from the vehicle interface manager
+// (section 8.4.1 of the southbound API specification). The empty action is a write, which
+// is all that there was before the actions were introduced.
+const (
+	ActionWrite     = ""          // feeder to vehicle: set the signal. Vehicle to feeder: a report of the signal
+	ActionRead      = "read"      // feeder to vehicle: report the value of the signal now
+	ActionSubscribe = "subscribe" // feeder to vehicle: report all signals, at the pace of the vehicle side
+)
+
+// DomainData is the unit of data on the channels to and from the vehicle interface manager.
 type DomainData struct {
-	Name  string
-	Value string
+	Name   string
+	Value  string
+	Action string // one of the Action constants. Only the feeder sends read and subscribe.
 }
-
-type DataItem struct {
-	Path string   `json:"path"`
-	Dp   []DpItem `json:"dp"`
-}
-
-type DpItem struct {
-	Ts    string `json:"ts"`
-	Value string `json:"value"`
-}
-
-var tripData []DataItem
-var simulatedSource string
 
 type FeederMap struct {
 	MapIndex     uint16
@@ -72,9 +69,9 @@ type FeederMap struct {
 }
 
 type ConfigData struct {
-	Name    string `json:"name"`
-	InfoType string `json:"infotype"`
-	Scope []string `json:"scope"`
+	Name     string   `json:"name"`
+	InfoType string   `json:"infotype"`
+	Scope    []string `json:"scope"`
 }
 
 var scalingDataList []string
@@ -294,7 +291,7 @@ func feederRegister(regSockFile string, configData ConfigData) string {
 }
 
 func initVSSInterfaceMgr(inputChan chan DomainData, outputChan chan DomainData, configData ConfigData) {
- 	sockFile := feederRegister("/var/tmp/vissv2/feederReg.sock", configData)
+	sockFile := feederRegister("/var/tmp/vissv2/feederReg.sock", configData)
 	os.Remove(sockFile)
 	listener, err := net.Listen("unix", sockFile)
 	if err != nil {
@@ -623,7 +620,9 @@ func onNotificationList(path string) int {
 }
 
 // splitToDomainDataAndTs parses a server datapoint of the shape
-//   {"dp": {"ts": "Z","value": "Y"},"path": "X"}
+//
+//	{"dp": {"ts": "Z","value": "Y"},"path": "X"}
+//
 // and returns the extracted DomainData, the timestamp string, and ok=true.
 // On any parse / shape error, returns zero values and ok=false (without
 // panicking) so callers can keep processing further messages.
@@ -652,259 +651,6 @@ func splitToDomainDataAndTs(serverMessageMap map[string]interface{}) (DomainData
 	domainData.Name = name
 	domainData.Value = value
 	return domainData, ts, true
-}
-
-// intner is the part of *rand.Rand that the random simulation uses. It lets a test script the
-// "random" numbers. The default (nil) is the package level math/rand, which unlike a *rand.Rand
-// is safe for concurrent use.
-type intner interface {
-	Intn(n int) int
-}
-
-type globalRand struct{}
-
-func (globalRand) Intn(n int) int { return rand.Intn(n) }
-
-func orGlobalRand(r intner) intner {
-	if r == nil {
-		return globalRand{}
-	}
-	return r
-}
-
-type simulateDataCtx struct {
-	RandomSim bool        // true=random, false=stepwise change of signal written to
-	Fmap      []FeederMap // used for random simulation
-	Path      string      // signal written to
-	SetVal    string      // value written
-	Iteration int
-	Rand      intner // source of random numbers, nil = math/rand
-}
-
-type ActuatorSimCtx struct {
-	RemainingSteps int
-	CurrVal string
-	EndVal string
-	Path string
-}
-
-func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, outputChan chan DomainData) {
-	aSimCtx := make([]ActuatorSimCtx, 5) // max 5 signals can be simulated in parallel
-	var simCtx simulateDataCtx
-	simCtx.RandomSim = true
-	simCtx.Fmap = fMap
-	dpIndex := 0
-	for {
-		select {
-		case outData := <-outputChan:
-			utils.Info.Printf("Data for calling the vehicle interface: Name=%s, Value=%s", outData.Name, outData.Value)
-			if simulatedSource == "internal" {
-				simCtx.RandomSim = false
-				simCtx.Path = outData.Name
-				simCtx.SetVal = outData.Value
-				simCtx.Iteration = 0
-			} else { // simulate actuation over a time period
-				simIndex := getSimulatorContainer(aSimCtx, outData.Name)
-				if simIndex == -1 {
-					utils.Info.Printf("initVehicleInterfaceMgr: max parallel simulations reached")
-					continue
-				}
-				aSimCtx[simIndex].RemainingSteps = 10
-				aSimCtx[simIndex].CurrVal = "0"  // well....
-				aSimCtx[simIndex].EndVal = outData.Value
-				aSimCtx[simIndex].Path = outData.Name
-			}
-
-		default:
-			if simulatedSource == "internal" {
-				time.Sleep(3 * time.Second)         // not to overload input channel
-				inputChan <- simulateInput(&simCtx) // simulating signals read from the vehicle interface
-			} else {
-				time.Sleep(1 * time.Second) // set to the tripdata "time base"
-				dataPoint := getSimulatedDataPoints(dpIndex)
-				for i := 0; i < len(dataPoint); i++ {
-					inputChan <- dataPoint[i]
-				}
-				dpIndex = incDpIndex(dpIndex)
-				for i := 0; i < len(aSimCtx); i++ {
-					if aSimCtx[i].RemainingSteps > 0 {
-						select {
-							case inputChan <- makeDataPoint(aSimCtx[i].Path, calculateSimValue(&(aSimCtx[i]))): 
-								if aSimCtx[i].RemainingSteps == 0 {
-									aSimCtx[i].Path = ""
-								}
-							default: utils.Info.Printf("initVehicleInterfaceMgr: dropping dp")
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-func getSimulatorContainer(aSimCtx []ActuatorSimCtx, path string) int {
-	for i := 0; i < len(aSimCtx); i++ {
-		if aSimCtx[i].Path == path {
-			return i // restart actuation
-		}
-	}
-	for i := 0; i < len(aSimCtx); i++ {
-		if aSimCtx[i].RemainingSteps == 0 {
-			return i
-		}
-	}
-	return -1
-}
-
-func calculateSimValue(aSimCtx *ActuatorSimCtx) string {
-	noOfSteps := aSimCtx.RemainingSteps
-	aSimCtx.RemainingSteps--
-	endValue, err := strconv.Atoi(aSimCtx.EndVal)
-	if err != nil {
-		endValue, err := strconv.ParseFloat(aSimCtx.EndVal, 64)
-		if err != nil {
-			aSimCtx.RemainingSteps = 0
-			return aSimCtx.EndVal
-		}
-		currValue, err := strconv.ParseFloat(aSimCtx.CurrVal, 64)
-		if err != nil {
-			aSimCtx.RemainingSteps = 0
-			return aSimCtx.EndVal
-		} else {
-			step := (endValue - currValue) / float64(noOfSteps)
-			aSimCtx.CurrVal = strconv.FormatFloat(currValue + step, 'f', -1, 32)
-			return aSimCtx.CurrVal
-		}
-	} else {
-		currValue, err := strconv.Atoi(aSimCtx.CurrVal)
-		if err != nil {
-			aSimCtx.RemainingSteps = 0
-			return aSimCtx.EndVal
-		} else {
-			step := (endValue - currValue) / noOfSteps
-			aSimCtx.CurrVal = strconv.Itoa(currValue + step)
-			return aSimCtx.CurrVal
-		}
-	}
-}
-
-func makeDataPoint(path string, value string) DomainData {
-	var dataPoint DomainData
-	dataPoint.Name = path
-	dataPoint.Value = value
-	return dataPoint
-}
-
-func simulateInput(simCtx *simulateDataCtx) DomainData {
-	var input DomainData
-	if simCtx.RandomSim == true {
-		return selectRandomInput(simCtx.Fmap, simCtx.Rand)
-	}
-	if simCtx.Iteration == 10 {
-		simCtx.RandomSim = true
-	}
-	input.Name = simCtx.Path
-	input.Value = calcInputValue(simCtx.Iteration, simCtx.SetVal)
-	simCtx.Iteration++
-	return input
-}
-
-func calcInputValue(iteration int, setValue string) string {
-	if !utils.IsNumber(setValue) {
-		return setValue
-	}
-	setVal, _ := strconv.Atoi(setValue)
-	newVal := setVal - 10 + iteration
-	return strconv.Itoa(newVal)
-}
-
-func selectRandomInput(fMap []FeederMap, r intner) DomainData {
-	r = orGlobalRand(r)
-	var domainData DomainData
-	signalIndex := getRandomVssfMapIndex(fMap, r)
-	if signalIndex < 0 || signalIndex >= len(fMap) {
-		// No suitable signal - return empty DomainData; the consumer will skip it.
-		return domainData
-	}
-	domainData.Name = fMap[signalIndex].Name
-	if fMap[signalIndex].Datatype == 0 { // uint8, maybe allowed...
-		domainData.Value = strconv.Itoa(r.Intn(10))
-	} else if fMap[signalIndex].Datatype == 9 { // double, maybe lat/long
-		domainData.Value = strconv.Itoa(r.Intn(90))
-	} else if fMap[signalIndex].Datatype == 10 { // bool
-		domainData.Value = strconv.Itoa(r.Intn(2))
-	} else {
-		domainData.Value = strconv.Itoa(r.Intn(1000))
-	}
-//	utils.Info.Printf("Simulated data from Vehicle interface: Name=%s, Value=%s", domainData.Name, domainData.Value)
-	return domainData
-}
-
-// getRandomVssfMapIndex picks an entry without a dot in the Name (i.e. a
-// vehicle-side leaf). Returns -1 if fMap is empty or contains no qualifying
-// entries. Pre-fix used `% (len(fMap)-1)` which skipped the last slot and
-// divided by zero when len(fMap)==1.
-func getRandomVssfMapIndex(fMap []FeederMap, r intner) int {
-	if len(fMap) == 0 {
-		return -1
-	}
-	signalIndex := orGlobalRand(r).Intn(len(fMap))
-	// Walk at most len(fMap) entries so we don't loop forever if no entry
-	// satisfies the predicate.
-	for attempts := 0; attempts < len(fMap); attempts++ {
-		if !strings.Contains(fMap[signalIndex].Name, ".") {
-			return signalIndex
-		}
-		signalIndex = (signalIndex + 1) % len(fMap)
-	}
-	return -1
-}
-
-func readSimulatedData(fname string) []DataItem {
-	if !fileExists(fname) {
-		utils.Error.Printf("readSimulatedData: The file %s does not exist.", fname)
-		return nil
-	}
-	data, err := os.ReadFile(fname)
-	if err != nil {
-		utils.Error.Printf("readSimulatedData:Error reading %s: %s", fname, err)
-		return nil
-	}
-	err = json.Unmarshal([]byte(data), &tripData)
-	if err != nil {
-		utils.Error.Printf("readSimulatedData:Error unmarshal json=%s", err)
-		return nil
-	}
-	return tripData
-}
-
-// getSimulatedDataPoints returns one datapoint per tripData path. Skips paths
-// whose per-path Dp slice is shorter than dpIndex+1 (rather than panicking,
-// which the pre-fix code did the moment any per-path row was shorter than
-// tripData[0].Dp).
-func getSimulatedDataPoints(dpIndex int) []DomainData {
-	dataPoints := make([]DomainData, 0, len(tripData))
-	for i := 0; i < len(tripData); i++ {
-		if dpIndex < 0 || dpIndex >= len(tripData[i].Dp) {
-			continue
-		}
-		dataPoints = append(dataPoints, DomainData{
-			Name:  tripData[i].Path,
-			Value: tripData[i].Dp[dpIndex].Value,
-		})
-	}
-	return dataPoints
-}
-
-func incDpIndex(index int) int {
-	if len(tripData) == 0 || len(tripData[0].Dp) == 0 {
-		return 0
-	}
-	index++
-	if index >= len(tripData[0].Dp) {
-		return 0
-	}
-	return index
 }
 
 func convertDomainData(north2SouthConv bool, inData DomainData, feederMap []FeederMap) DomainData {
@@ -1041,17 +787,13 @@ func main() {
 		Required: false,
 		Help:     "VSS-Vehicle scaling data filename",
 		Default:  "VssVehicleScaling.json"})
-	tripDataFile := parser.String("t", "tripdatafile", &argparse.Options{
-		Required: false,
-		Help:     "Filename for simulated trip data",
-		Default:  "tripdata.json"})
 	logFile := parser.Flag("", "logfile", &argparse.Options{Required: false, Help: "outputs to logfile in ./logs folder"})
 	logLevel := parser.Selector("", "loglevel", []string{"trace", "debug", "info", "warn", "error", "fatal", "panic"}, &argparse.Options{
 		Required: false,
 		Help:     "changes log output level",
 		Default:  "info"})
-	simSource := parser.Selector("i", "simsource", []string{"vssjson", "internal"}, &argparse.Options{Required: false,
-		Help: "Simulator source must be either vssjson, or internal", Default: "internal"}) // "vehiclejson" could be added for non-converted simulator data
+	noConversion := parser.Flag("n", "noconversion", &argparse.Options{Required: false,
+		Help: "No conversion: the map and scale function is not used, the vehicle interface manager exchanges VSS names and values with the feeder"})
 	stateDB := parser.Selector("d", "statestorage", []string{"sqlite", "redis", "memcache"}, &argparse.Options{Required: false,
 		Help: "Statestorage must be either sqlite, redis, or memcache", Default: "redis"})
 	dbFile := parser.String("f", "dbfile", &argparse.Options{
@@ -1067,17 +809,21 @@ func main() {
 		Required: false,
 		Help:     "MongoDB collection name used by --mongosink",
 		Default:  "feederSets"})
+	// The vehicle interface manager may have options of its own, which it registers here.
+	// Which manager it is, is decided by the file vehIfMgr_xxx.go that is in this directory.
+	applyVehIfMgrFlags := RegisterVehIfMgrFlags(parser)
 	// Parse input
 	err := parser.Parse(os.Args)
 	if err != nil {
 		fmt.Print(parser.Usage(err))
 		os.Exit(1)
 	}
+	applyVehIfMgrFlags()
 
 	utils.InitLog("feeder-log.txt", "./logs", *logFile, *logLevel)
 
 	stateDbType = *stateDB
-	simulatedSource = *simSource
+	conversionDisabled = *noConversion
 
 	switch stateDbType {
 	case "sqlite":
@@ -1146,28 +892,42 @@ func main() {
 	vehicleOutputChan := make(chan DomainData, 3)
 
 	feederConfig := readFeederConfig(*configFile)
-//	utils.Info.Printf("Initializing the feeder for mapping file %s.", *mapFile)
-	feederMap := readFeederMap(*mapFile)
-	if simulatedSource != "internal" {
-		tripData = readSimulatedData(*tripDataFile)
-		if len(tripData) == 0 {
-			utils.Error.Printf("Tripdata file not found.")
-			os.Exit(1)
-		}
+	//	utils.Info.Printf("Initializing the feeder for mapping file %s.", *mapFile)
+	var feederMap []FeederMap
+	if !conversionDisabled {
+		feederMap = readFeederMap(*mapFile)
+		scalingDataList = readscalingDataList(*sclDataFile)
 	}
-	scalingDataList = readscalingDataList(*sclDataFile)
 	go initVSSInterfaceMgr(vssInputChan, vssOutputChan, feederConfig)
 	go initVehicleInterfaceMgr(feederMap, vehicleInputChan, vehicleOutputChan)
+	vehicleOutputChan <- DomainData{Action: ActionSubscribe} // the vehicle side decides which signals to report, and how often
 
+	runFeederLoop(vssInputChan, vssOutputChan, vehicleInputChan, vehicleOutputChan, feederMap, conversionDisabled, nil)
+}
+
+// conversionDisabled is set by the option -n. The map and scale function is then not used, and
+// the names and values are passed on as they are in both directions.
+var conversionDisabled bool
+
+// runFeederLoop is the map and scale function between the server/state storage side of the
+// feeder and the vehicle interface manager. With noConversion it passes the data on as it is.
+// It returns when stop is closed, which is for the tests: the feeder passes nil and it does not return.
+func runFeederLoop(vssInputChan, vssOutputChan, vehicleInputChan, vehicleOutputChan chan DomainData, feederMap []FeederMap, noConversion bool, stop <-chan struct{}) {
 	for {
 		select {
+		case <-stop:
+			return
 		case vssInData := <-vssInputChan:
-			vehicleOutputChan <- convertDomainData(true, vssInData, feederMap)
-		case vehicleInData := <-vehicleInputChan:
-			if simulatedSource != "vssjson" {
-				vssOutputChan <- convertDomainData(false, vehicleInData, feederMap)
+			if noConversion {
+				vehicleOutputChan <- vssInData
 			} else {
-				vssOutputChan <- vehicleInData // conversion not needed
+				vehicleOutputChan <- convertDomainData(true, vssInData, feederMap)
+			}
+		case vehicleInData := <-vehicleInputChan:
+			if noConversion {
+				vssOutputChan <- vehicleInData
+			} else {
+				vssOutputChan <- convertDomainData(false, vehicleInData, feederMap)
 			}
 		}
 	}

@@ -28,7 +28,8 @@ vsspathlist.json
 vss_vissv2.binary
 certificate.pem
 config.json
-feeder
+# a built binary named feeder, not the directory feeder/
+/feeder/feeder-template/feederv4/feeder
 feeder/feeder-rl/config.json
 
 
