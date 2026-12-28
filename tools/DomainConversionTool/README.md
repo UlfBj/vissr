@@ -220,18 +220,21 @@ so the bytes `FF FF 00` can only be the header of a later version. A reader must
 and gets a new version number. The version byte is the only thing that decides the layout.
 
 ### Compatibility with the feeders
-The feeder that the capture period is designed for is feederv4, which has not been updated yet. The feeders that exist today (feederv2, feederv3, feederv4 and feeder-evic)
-all read version 1 only, and none of them reads or acts on the capture period. They have not been tested with every file DCT can write, only with the shipped VSS 6.1 data. Known gaps:
-* A version 2 file is read as an empty list of signals, as the header looks like a record with an empty name, which ends the reading. Wrong data is never read.
-  feederv2, feederv3 and feeder-evic then stop at startup with an error. feederv4 starts, but does no mapping or conversion of the data it handles.
-* No feeder issues read requests based on the capture period, and none of them has a field for it in its in-memory list.
-* The version of the file is not checked by any feeder, which is why a later version is detected by the empty list only.
+**feederv4** reads both versions of the file. It checks the first three bytes as described above, rejects a version that it does not know (and does not start), and reads the records with or without
+the `capturePeriod` field. It keeps the capture period of each record, and finds the normal and the fast period of a vehicle signal through `mapIndex`. In a version 1 file the capture period is not defined, and it
+is then 0. feederv4 uses the capture period only to the extent that it reads it: with a vehicle interface manager that is subscribed to, the vehicle side decides which signals to report and how often,
+so the feeder issues no read requests. The field is there for a vehicle interface manager that wants it.
+
+The other feeders that exist today (feederv2, feederv3 and feeder-evic) read version 1 only, and none of them reads or acts on the capture period. They have not been tested with every file DCT can write,
+only with the shipped VSS 6.1 data. Known gaps:
+* A version 2 file is read by them as an empty list of signals, as the header looks like a record with an empty name, which ends the reading. Wrong data is never read.
+  feederv2, feederv3 and feeder-evic then stop at startup with an error.
+* The version of the file is not checked by them, which is why a later version is detected by the empty list only.
 
 **Use `--cvtformat 1` to create files for the feeders that have not been updated.** The files that already exist (for example the `VssVehicle.cvt` of the feeder templates) are version 1 and stay valid.
 
-A feeder that supports version 2 can read both versions, by checking the first three bytes of the file as described above, and then reading the records with or without the `capturePeriod` field.
-In a version 1 file the capture period is not defined, and the feeder shall then use its own default behavior.
-
+The files that feederv4 is tested with in `feeder/feeder-template/feederv4/testdata` were made by this tool, with both `--cvtformat 1` and `--cvtformat 2`, from the shipped VSS 6.1 and CAN 6.1 data, and from a small
+data set with capture periods set in the YAML files.
 ## Conversion
 The conversion of a pair of signals is selected in the following order:
 1. If the northbound datatype is `boolean` and the southbound signal has no allowed values, the boolean conversion is used. The southbound side is then the strings "0" and "1" for false and true.

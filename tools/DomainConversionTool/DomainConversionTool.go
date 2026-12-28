@@ -219,7 +219,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	fastCapture := parser.String("", "fastcapture", &argparse.Options{Required: false,
 		Help: fmt.Sprintf("join: default fast capture period of vehicle signals that do not define fast-capture, in ms (or with unit ms or s). 0 means no read requests. Built in default is %d ms", defaultFastCaptureMs)})
 	cvtFormat := parser.Int("", "cvtformat", &argparse.Options{Required: false, Default: cvtFormatCurrent,
-		Help: fmt.Sprintf("createfiles: format of the conversion file, %d is the old format without header and capture periods, which is read by the feeders that have not been updated", cvtFormatLegacy)})
+		Help: fmt.Sprintf("createfiles: format of the conversion file, %d is the old format without header and capture periods, which is read by all the feeders, and is the only one that feederv2, feederv3 and feeder-evic read", cvtFormatLegacy)})
 	port := parser.Int("", "port", &argparse.Options{Required: false, Default: 0, Help: "gui: the port of the user interface, a free port is selected by default"})
 	noBrowser := parser.Flag("", "nobrowser", &argparse.Options{Required: false, Help: "gui: do not start the browser, only print the address"})
 	unitFile := parser.String("u", "unitscaling", &argparse.Options{Required: false, Help: "Unit scaling file", Default: "UnitScaling.yaml"})

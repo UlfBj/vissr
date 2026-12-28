@@ -12,7 +12,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -66,6 +65,11 @@ type FeederMap struct {
 	Type         int8
 	Datatype     int8
 	ConvertIndex uint16
+	// CapturePeriod is the capture period of the conversion file (format 2) in milliseconds, 0 = no read
+	// requests. It is also 0 for a file of format 1, which has no capture period. A vehicle signal has its
+	// normal period, and the VSS signal that it is paired with has the fast period of the vehicle signal,
+	// see FastCapturePeriod. This version of the feeder does not issue read requests, it only reads the field.
+	CapturePeriod int
 }
 
 type ConfigData struct {
@@ -131,103 +135,9 @@ func readFeederConfig(configFilename string) ConfigData {
 	return configData
 }
 
-func readFeederMap(mapFilename string) []FeederMap {
-	var feederMap []FeederMap
-	treeFp, err := os.OpenFile(mapFilename, os.O_RDONLY, 0644)
-	if err != nil {
-		utils.Error.Printf("Could not open %s for reading map data: %v", mapFilename, err)
-		return nil
-	}
-	defer treeFp.Close()
-	for {
-		mapElement, ok := readElement(treeFp)
-		if !ok || mapElement.Name == "" {
-			break
-		}
-		feederMap = append(feederMap, mapElement)
-	}
-	// Sort by Name so callers using sort.Search work correctly.
-	sort.Slice(feederMap, func(i, j int) bool { return feederMap[i].Name < feederMap[j].Name })
-	return feederMap
-}
-
-// readElement reads one FeederMap entry. Returns (zero, false) on short/corrupt
-// read so the caller stops cleanly instead of inheriting a half-populated element.
-func readElement(treeFp *os.File) (FeederMap, bool) {
-	var feederMap FeederMap
-	mapIndex, ok := readUint16(treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	feederMap.MapIndex = mapIndex
-
-	nameLen, ok := readUint8(treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	nameBytes, ok := readBytes(uint32(nameLen), treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	feederMap.Name = string(nameBytes)
-
-	typeByte, ok := readUint8(treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	feederMap.Type = int8(typeByte)
-
-	dataTypeByte, ok := readUint8(treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	feederMap.Datatype = int8(dataTypeByte)
-
-	convertIndex, ok := readUint16(treeFp)
-	if !ok {
-		return feederMap, false
-	}
-	feederMap.ConvertIndex = convertIndex
-	return feederMap, true
-}
-
-// MaxReadBytes caps per-call allocation so a corrupt file with a large
-// length prefix cannot trigger a multi-GiB allocation.
+// MaxReadBytes caps the size of a message from the server on the channel (see udsReader), so that a
+// message that is never terminated cannot make the feeder allocate without limit.
 const MaxReadBytes = 1 << 20 // 1 MiB
-
-func readBytes(numOfBytes uint32, treeFp *os.File) ([]byte, bool) {
-	if numOfBytes == 0 {
-		return nil, true
-	}
-	if numOfBytes > MaxReadBytes {
-		utils.Error.Printf("readBytes: refusing to allocate %d bytes (cap=%d)", numOfBytes, MaxReadBytes)
-		return nil, false
-	}
-	buf := make([]byte, numOfBytes)
-	if _, err := io.ReadFull(treeFp, buf); err != nil {
-		if err != io.EOF && err != io.ErrUnexpectedEOF {
-			utils.Error.Printf("readBytes: read failed: %v", err)
-		}
-		return nil, false
-	}
-	return buf, true
-}
-
-func readUint8(treeFp *os.File) (uint8, bool) {
-	buf, ok := readBytes(1, treeFp)
-	if !ok {
-		return 0, false
-	}
-	return buf[0], true
-}
-
-func readUint16(treeFp *os.File) (uint16, bool) {
-	buf, ok := readBytes(2, treeFp)
-	if !ok {
-		return 0, false
-	}
-	return uint16(buf[1])*256 + uint16(buf[0]), true
-}
 
 func deSerializeUInt(buf []byte) interface{} {
 	switch len(buf) {
@@ -896,6 +806,12 @@ func main() {
 	var feederMap []FeederMap
 	if !conversionDisabled {
 		feederMap = readFeederMap(*mapFile)
+		if len(feederMap) == 0 {
+			// With no map the data would be passed on unconverted, and the state storage would get the
+			// vehicle names and values. It is better to stop. Start with -n if no conversion is wanted.
+			utils.Error.Printf("The conversion file %s could not be read, see the message above. Use -n to run without conversion.", *mapFile)
+			os.Exit(1)
+		}
 		scalingDataList = readscalingDataList(*sclDataFile)
 	}
 	go initVSSInterfaceMgr(vssInputChan, vssOutputChan, feederConfig)

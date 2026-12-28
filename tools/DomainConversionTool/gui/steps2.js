@@ -161,9 +161,9 @@ function renderFiles(root) {
   const note = h('div');
   const updateNote = () => {
     clear(note);
-    if (sel.value === '2') note.append(banner('warn', h('span', { class: 'what' }, 'The feeders feederv2, feederv3, feederv4 and feeder-evic cannot read format 2 yet. '),
-      'They read it as a file without signals. Select format 1 for them. See the compatibility section of the help.'));
-    else note.append(banner('info', 'Format 1 has no capture periods. It is read by the existing feeders.'));
+    if (sel.value === '2') note.append(banner('warn', h('span', { class: 'what' }, 'The feeders feederv2, feederv3 and feeder-evic cannot read format 2 yet. '),
+      'They read it as a file without signals. Select format 1 for them. feederv4 reads both formats. See the compatibility section of the help.'));
+    else note.append(banner('info', 'Format 1 has no capture periods. It is read by all the feeders.'));
   };
   sel.addEventListener('change', () => { ui.format = Number(sel.value); updateNote(); });
   updateNote();

@@ -75,6 +75,20 @@ The vehicle interface has three operations, and the feeder uses them as follows:
 
 Subscribe makes the vehicle side as little intrusive as possible, as it needs no knowledge of the signals that the feeder is interested in. The simulation is silent until it is subscribed to.
 
+### The conversion file (map file)
+The map file, `-m`, is the one that the [Domain Conversion Tool](../../../tools/DomainConversionTool) (DCT) creates, and the feeder reads **both formats** of it:
+
+| Format | How DCT creates it | |
+|--------|--------------------|-|
+| 1 | `--cvtformat 1` | The original format. The example `VssVehicle.cvt` is in this format. |
+| 2 | `--cvtformat 2`, which is the default | Has a header, and a capture period for each signal. |
+
+The feeder tells the formats apart itself. It does not start if the file cannot be read, is of a format that it does not know, or is not consistent (e.g. truncated), and it says why: running with a wrong, or no, map would write the vehicle names and values
+to the state storage. To run without a map, use `-n`.
+
+A format 2 file has the **capture period** of each signal, which tells how often the vehicle signal is to be read. The feeder reads it and makes it available (`FeederMap.CapturePeriod`, and `FastCapturePeriod` for the fast period, which DCT stores on the
+VSS signal that the vehicle signal is paired with), but it does **not** use it: it sends no read requests, as the vehicle interface manager is subscribed to and the vehicle side decides what to report and how often.
+The files that the tests use are in `testdata`, they were made by DCT.
 ### No conversion, option -n
 The feeder converts the names and values between the vehicle domain and the VSS domain, with the map file (`-m`) and the scaling file (`-s`). With the option `-n` this *map and scale* function is not used.
 The vehicle interface manager then exchanges VSS names and values with the feeder, and the map and scaling files are not read. This is what is wanted when the vehicle side already delivers VSS data.
@@ -85,6 +99,7 @@ The trip data files of `vehIfMgr_sim` are
 |------|---------|
 | `tripdata-native.json` | A trip in the vehicle native format: the vehicle signal names and values of the example map file `VssVehicle.cvt`. Use it without `-n`. |
 | `tripdata-vss-mapped.json` | The same trip in the VSS format. Use it with `-n`. |
+| `speed-sawtooth-native.json` | The same data as `speed-sawtooth-vss.json`, in the native format. Use it without `-n`, as `runtest-native.sh` does. |
 | `tripdata-vss.json`, `speed-sawtooth-vss.json`, `truck-trailer-sim-vss.json` | Examples in the VSS format, for use with `-n`. |
 
 Example: `./feederv4 -t vehIfMgr_sim/tripdata-native.json` and `./feederv4 -n -t vehIfMgr_sim/tripdata-vss-mapped.json` give the same data in the state storage.
