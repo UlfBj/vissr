@@ -27,6 +27,7 @@ The names and values are those that the feeder is given by the vehicle interface
 | `tripdata-vss-mapped.json` | VSS | `./feederv4 -n -t vehIfMgr_sim/tripdata-vss-mapped.json`. The same trip as the native file. |
 | `tripdata-vss.json` | VSS | `-n`. The original example, with signals that the example map file does not have. |
 | `speed-sawtooth-vss.json` | VSS | `-n`. Used by `runtest.sh`. |
+| `speed-sawtooth-native.json` | vehicle native | The same data. Used by `runtest.sh startme --native`. |
 | `truck-trailer-sim-vss.json` | VSS | `-n`. For a feeder with the scope `Vehicle` and a second one with `Trailer1`, see `runstack.sh`. |
 
 The native trip file was made from the VSS one through the conversion of the feeder, so a test (`vehIfMgr_sim_nativedata_test.go`) can check that the two are the same trip, and that every value of the native file can be converted.

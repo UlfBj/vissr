@@ -99,7 +99,7 @@ The trip data files of `vehIfMgr_sim` are
 |------|---------|
 | `tripdata-native.json` | A trip in the vehicle native format: the vehicle signal names and values of the example map file `VssVehicle.cvt`. Use it without `-n`. |
 | `tripdata-vss-mapped.json` | The same trip in the VSS format. Use it with `-n`. |
-| `speed-sawtooth-native.json` | The same data as `speed-sawtooth-vss.json`, in the native format. Use it without `-n`, as `runtest-native.sh` does. |
+| `speed-sawtooth-native.json` | The same data as `speed-sawtooth-vss.json`, in the native format. Use it without `-n`, as `runtest.sh startme --native` does. |
 | `tripdata-vss.json`, `speed-sawtooth-vss.json`, `truck-trailer-sim-vss.json` | Examples in the VSS format, for use with `-n`. |
 
 Example: `./feederv4 -t vehIfMgr_sim/tripdata-native.json` and `./feederv4 -n -t vehIfMgr_sim/tripdata-vss-mapped.json` give the same data in the state storage.

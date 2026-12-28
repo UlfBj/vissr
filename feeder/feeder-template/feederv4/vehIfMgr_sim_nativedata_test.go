@@ -69,8 +69,8 @@ func TestNativeTripData_IsTheSameTripAsTheVssFile(t *testing.T) {
 	}
 }
 
-// speed-sawtooth-native.json is what runtest-native.sh uses. It is the same data as speed-sawtooth-vss.json,
-// which runtest.sh uses with -n, so the two scripts test the same thing with and without conversion.
+// speed-sawtooth-native.json is what "runtest.sh startme --native" uses. It is the same data as speed-sawtooth-vss.json,
+// which runtest.sh uses with -n without that option, so the same data is tested with and without conversion.
 func TestNativeSawtooth_IsTheSameDataAsTheVssSawtooth(t *testing.T) {
 	fm := readFeederMap("VssVehicle.cvt")
 	scalingDataList = readscalingDataList("VssVehicleScaling.json")
