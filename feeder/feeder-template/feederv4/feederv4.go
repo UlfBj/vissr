@@ -159,59 +159,17 @@ func deSerializeUInt(buf []byte) interface{} {
 	}
 }
 
-func feederRegister(regSockFile string, configData ConfigData) string {
-	conn, err := net.Dial("unix", regSockFile)
-	if err != nil {
-		utils.Error.Printf("feederRegister:Failed to UDS connect to the server. Err=%s", err)
-		return ""
-	}
-	defer conn.Close()
-	request := `{"action": "reg", "name": "` + configData.Name + `"}`
-	if _, err := conn.Write([]byte(request)); err != nil {
-		utils.Error.Printf("feederRegister:Write failed, err = %s", err)
-		return ""
-	}
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil {
-		utils.Error.Printf("feederRegister:Read failed, err = %s", err)
-		return ""
-	}
-	utils.Info.Printf("feederRegister:Reg response from server: %s", string(buf[:n]))
-	var responseMap map[string]interface{}
-	if err := json.Unmarshal(buf[:n], &responseMap); err != nil {
-		utils.Error.Printf("feederRegister:Unmarshal error=%s", err)
-		return ""
-	}
-	action, ok := mapString(responseMap, "action")
-	if !ok {
-		utils.Error.Printf("feederRegister:Missing/invalid action field in response")
-		return ""
-	}
-	if action == "error" {
-		utils.Error.Printf("feederRegister:Server responded with error")
-		return ""
-	}
-	sockfile, ok := mapString(responseMap, "sockfile")
-	if !ok {
-		utils.Error.Printf("feederRegister:Missing/invalid sockfile field in response")
-		return ""
-	}
-	return sockfile
-}
-
-func initVSSInterfaceMgr(inputChan chan DomainData, outputChan chan DomainData, configData ConfigData) {
-	sockFile := feederRegister("/var/tmp/vissv2/feederReg.sock", configData)
+func initVSSInterfaceMgr(inputChan chan DomainData, outputChan chan DomainData, configData ConfigData, sockFile string) {
 	os.Remove(sockFile)
 	listener, err := net.Listen("unix", sockFile)
 	if err != nil {
 		utils.Error.Printf("initVSSInterfaceMgr:UDS listen failed, err = %s", err)
-		os.Exit(-1)
+		feederExit(-1)
 	}
 	conn, err := listener.Accept()
 	if err != nil {
 		utils.Error.Printf("initVSSInterfaceMgr:UDS accept failed, err = %s", err)
-		os.Exit(-1)
+		feederExit(-1)
 	}
 	udsChan := make(chan string)
 	go udsReader(conn, inputChan, udsChan, configData)
@@ -814,7 +772,15 @@ func main() {
 		}
 		scalingDataList = readscalingDataList(*sclDataFile)
 	}
-	go initVSSInterfaceMgr(vssInputChan, vssOutputChan, feederConfig)
+	// Register before anything else is started: there is nothing to do for a feeder that the server does not
+	// accept, and from here on the feeder deregisters when it stops.
+	deregisterOnSignal()
+	sockFile, err := registerFeeder(feederConfig)
+	if err != nil {
+		utils.Error.Errorf("The feeder cannot register with the server, and stops: %s", err)
+		os.Exit(1)
+	}
+	go initVSSInterfaceMgr(vssInputChan, vssOutputChan, feederConfig, sockFile)
 	go initVehicleInterfaceMgr(feederMap, vehicleInputChan, vehicleOutputChan)
 	vehicleOutputChan <- DomainData{Action: ActionSubscribe} // the vehicle side decides which signals to report, and how often
 

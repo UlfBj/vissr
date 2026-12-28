@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Version** | 1.3.0 |
-| **Status** | Draft, derived from the VISSR reference implementation (release v3.3.0), with the deviations D2-D4, D6, D7, D9-D12 and D14-D18 of that release corrected, and D13 corrected for all state storages but Apache IoTDB, see [Annex B](#annex-b-implementation-notes-and-known-deviations-in-v330-informative) |
+| **Version** | 1.3.1 |
+| **Status** | Draft, derived from the VISSR reference implementation (release v3.3.0), with the deviations D2-D4, D6, D7, D9-D12, D14-D19 of that release corrected, and D13 corrected for all state storages but Apache IoTDB, see [Annex B](#annex-b-implementation-notes-and-known-deviations-in-v330-informative) |
 | **Copyright** | (C) 2026 Ford Motor Company. Licensed under the license in the LICENSE file of this repository. |
 
 ## Contents
@@ -864,7 +864,7 @@ of the server. Select one that has a low read latency, and that is local to the 
 
 ### 8.3 Feeder robustness
 
-- **Startup.** Be prepared that the server is not yet running. Retry the registration with a delay (e.g. once per second) until it succeeds.
+- **Startup.** Be prepared that the server is not yet running. Retry the registration with a delay (e.g. once per second) until it succeeds, or stop with a clear message, as the feeder template does, and leave the restart to what started it.
   Connect to the state storage independently of the registration, it is needed for writing datapoints but not for registering.
 - **Listen at once.** The socket file name is not known until the registration response has been received, so the feeder cannot listen earlier.
   Create the listener as the first thing after the response, before any other initialization, since the server connects after a short delay ([section 5.5](#55-connection)).
@@ -873,7 +873,10 @@ of the server. Select one that has a low read latency, and that is local to the 
   of vehicle data.
 - **Malformed input.** Never terminate because of a malformed message from the server. Check the type of every member before use.
 - **Lost connection.** If the channel is closed by the server, deregister (best effort) and register again.
-- **Clean exit.** Send the deregistration request before terminating, and remove the socket file.
+- **Clean exit.** Send the deregistration request before terminating, and remove the socket file. Do it also when stopped by a signal. The feeder template does so for `SIGINT`, `SIGTERM` and `SIGHUP`.
+  A feeder that is killed with `SIGKILL`, or crashes, cannot do it: the server keeps its name, and refuses a new registration of it, until the server is restarted.
+- **Refused registration.** Do not carry on. A feeder that the server has not accepted gets no channel, and does nothing. Say why, and stop. A feeder that was refused MUST NOT send a deregistration,
+  as the name belongs to another feeder.
 - **Clock.** The timestamp of a datapoint is the time of the write. Use a clock that does not jump backwards (or at least not between two writes of one signal).
 
 ### 8.4 Feeder structure
@@ -1045,7 +1048,7 @@ To add a vehicle client for another vehicle interface:
 4. Create the map and scaling files with the [Domain Conversion Tool](../tools/DomainConversionTool) and give them to the feeder with `-m` and `-s`.
    If the vehicle client already delivers VSS names and values, start the feeder with `-n` (no conversion), and no map or scaling file is needed.
 5. Give the feeder a name and a scope in `feederConfig.json` (`-c`, [section 5.4](#54-feeder-scope)), and give it the same state storage as the server (`-d`, `-f`, [section 4.5](#45-adding-a-state-storage)).
-6. Start the state storage, then the server, and then the feeder. The template registers once, so the server must be running ([section 7.5](#75-lifecycle), and D19 in [B.2](#b2-known-deviations-from-the-specified-behavior)).
+6. Start the state storage, then the server, and then the feeder. The template registers once, so the server must be running ([section 7.5](#75-lifecycle)). If it cannot register it stops, and says why.
 
 The vehicle specific part is a `vehicleBus`. The feeder template has the function `runVehicleInterfaceMgr(bus, inputChan, outputChan)` in `vehiclebus.go`, which does the rest: it reads `outputChan` in the goroutine that it is called from,
 and `Receive` in a goroutine of its own, which meets requirements 2 and 5, and it turns the actions into calls of the bus. A vehicle client is therefore a bus, and a few lines:
@@ -1192,10 +1195,11 @@ The specification uses [semantic versioning](https://semver.org/) `MAJOR.MINOR.P
   that implements `X.Z`, for the features that both have.
 - A **MAJOR** change is not backward compatible.
 
-This document is version **1.3.0**. Versions 1.0.0 to 1.3.0 have no version negotiation, a component cannot find out the version of the other.
+This document is version **1.3.1**. Versions 1.0.0 to 1.3.1 have no version negotiation, a component cannot find out the version of the other.
 Version 1.1.0 added [section 8.4.1](#841-vehicle-client-interface-implementation). Version 1.2.0 extends the interface of the vehicle interface manager with the operations *read* and *subscribe*,
 adds the option `-n` of the feeder template, and changes how a vehicle interface manager is selected.
 Version 1.3.0 makes the feeder template read both formats of the conversion file ([section 8.5](#85-data-conversion)). The messages and the data model of 1.0.1 are unchanged.
+Version 1.3.1 describes that the feeder template stops if it cannot register, and deregisters when it is stopped (D19).
 
 ### 9.2 Rules for extension
 
@@ -1282,9 +1286,9 @@ Where the reference implementation does something other than what this specifica
 says what is intended, and the implementation is described here. They have been found by reading the code.
 Those marked *(tested)* have also been reproduced by a test of the functions concerned.
 
-The deviations D2-D4, D6, D7, D9-D12 and D14-D18 were found in release v3.3.0 and are corrected, see [B.2.2](#b22-corrected-deviations).
+The deviations D2-D4, D6, D7, D9-D12 and D14-D18 were found in release v3.3.0, and D19 later, and are corrected, see [B.2.2](#b22-corrected-deviations).
 D13 is corrected for Redis, Memcached and SQLite, and remains for Apache IoTDB.
-D19 and D20 were found when section 8.4.1 was written, and are not corrected.
+D19 and D20 were found when section 8.4.1 was written. D19 is corrected, D20 is not.
 The ones that remain are described below. They are known and accepted, their numbers are kept as they are referred to in discussions.
 
 #### B.2.1 Remaining deviations
@@ -1295,7 +1299,6 @@ The ones that remain are described below. They are known and accepted, their num
 | D5 | [7.5](#75-lifecycle) | A feeder that registers after a subscription was created gets no `subscribe` for the paths of it. |
 | D8 | [5.5](#55-connection) | The delay before the server connects is a fixed 3 seconds, and the server tries once. The feeder template accepts one connection only. |
 | D13 | [4.2](#42-abstraction-in-the-server) | The Apache IoTDB adapter does not follow the `Get` rules of section 4.2. If the query fails it returns `viss-inline:Data-not-available`, not `viss-inline:Database-error`, so an inaccessible database cannot be told from a signal without data. For a signal that has no data it returns an empty `value` and an empty `ts`, instead of `viss-inline:Data-not-available` and the current time, and the `ts` it returns for a signal that has data is the text of the IoTDB timestamp column, which is not in the format of [section 3.3](#33-datapoint). The other adapters (Redis, Memcached, SQLite) comply. |
-| D19 | [8.4.1.4](#8414-how-to-add-a-vehicle-client-to-the-template), [8.3](#83-feeder-robustness) | The feeder template registers once. If the server is not running, `feederRegister` returns an empty socket file name and the template carries on with it, instead of retrying the registration, so the feeder never gets a connection from the server and has to be restarted. *(the empty result is tested, what follows is from reading the code)* |
 | D20 | [8.4.1.2](#8412-the-interface) | A name from the vehicle client that is not in the map file is not dropped. The template writes a datapoint under that name, with the value `viss-inline:Data-conversion-failed`, to the state storage, so the vehicle's own signal names end up in the state storage. *(the conversion is tested, the write follows from reading the code)* |
 
 #### B.2.2 Corrected deviations
@@ -1320,6 +1323,7 @@ The specification text already described the intended behavior, so these are cha
 | D16 | [8.1](#81-socket-file-names-and-locations) | Redis was looked up with the root `*`, Memcached and history with `Vehicle`, and the docker registration file had the root `Vehicle`, so each file broke some lookups. | All lookups use `*`, and the docker file has the root `*`. |
 | D17 | [6.2](#62-server-to-feeder-default-values) | The feeder template wrote all defaults it received, also those outside its scope. | It writes only the defaults of signals in its scope. |
 | D18 | [7.3](#73-subscription-triggers) | The `range` and `change` filters were evaluated for the first path of a subscription only. | Every path is evaluated, with a baseline per path. |
+| D19 | [8.3](#83-feeder-robustness) | The feeder template carried on when it could not register, e.g. when the server was not running or the name was registered already, and so looked as if it was running while it did nothing. It never deregistered, so it could not be restarted without restarting the server. | It stops with a message that says why. It deregisters when it is stopped by `SIGINT`, `SIGTERM` or `SIGHUP`. It does not retry the registration. The server does not try to connect to a feeder that deregisters. |
 ### B.3 History of the feeder interface
 
 From `feeder/README.md`. The versions are not backward compatible with each other, and this specification describes version 4.

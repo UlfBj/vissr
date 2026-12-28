@@ -31,6 +31,10 @@ Non-successful requests gets the following error response from the server:
 ```
 Error-response:{"action": "error"}
 ```
+The feeder stops, with a message that says why, if it cannot register: the server must be running, and no other feeder with the same name may be registered.
+It deregisters when it is stopped (Ctrl-C, `kill`, or the end of its terminal or screen session), so that it can be started again without restarting the server.
+A feeder that is killed with `kill -9`, or crashes, cannot deregister, and then the server must be restarted.
+
 The server does not hold information on which Set request shall be sent to which feeder that is responsible for forwarding it to the underlying vehicle system.
 It therefore sends the request to all registered feeders, and then it is the responsibility of the feeders to evaluate which Set requests it shall act on, or just drop.
 
