@@ -15,18 +15,8 @@
 package main
 
 import (
-	"strconv"
 	"testing"
 )
-
-func numericallyEqual(a, b string) bool {
-	if a == b {
-		return true
-	}
-	x, e1 := strconv.ParseFloat(a, 64)
-	y, e2 := strconv.ParseFloat(b, 64)
-	return e1 == nil && e2 == nil && x == y
-}
 
 func TestNativeTripData_ConvertsToTheVssSignalsWithTheShippedMap(t *testing.T) {
 	fm := readFeederMap("VssVehicle.cvt")
@@ -75,6 +65,27 @@ func TestNativeTripData_IsTheSameTripAsTheVssFile(t *testing.T) {
 			if !numericallyEqual(got, ref[i].Value) {
 				t.Errorf("%s sample %d: native %q gives %q, the VSS file has %q", vssName, i, item.Dp[i].Value, got, ref[i].Value)
 			}
+		}
+	}
+}
+
+// speed-sawtooth-native.json is what "runtest.sh startme --native" uses. It is the same data as speed-sawtooth-vss.json,
+// which runtest.sh uses with -n without that option, so the same data is tested with and without conversion.
+func TestNativeSawtooth_IsTheSameDataAsTheVssSawtooth(t *testing.T) {
+	fm := readFeederMap("VssVehicle.cvt")
+	scalingDataList = readscalingDataList("VssVehicleScaling.json")
+	native := readSimulatedData("vehIfMgr_sim/speed-sawtooth-native.json")
+	vss := readSimulatedData("vehIfMgr_sim/speed-sawtooth-vss.json")
+	if len(native) != 1 || len(vss) != 1 || len(native[0].Dp) != len(vss[0].Dp) || len(vss[0].Dp) == 0 {
+		t.Fatalf("native %d signals, vss %d signals: want one each with the same number of samples", len(native), len(vss))
+	}
+	if native[0].Path != "VehSpd" {
+		t.Errorf("native signal = %q; want the vehicle name VehSpd", native[0].Path)
+	}
+	for i := range vss[0].Dp {
+		got := convertDomainData(false, DomainData{Name: native[0].Path, Value: native[0].Dp[i].Value}, fm)
+		if got.Name != vss[0].Path || !numericallyEqual(got.Value, vss[0].Dp[i].Value) {
+			t.Errorf("sample %d: native %q gives %+v; the VSS file has %s=%q", i, native[0].Dp[i].Value, got, vss[0].Path, vss[0].Dp[i].Value)
 		}
 	}
 }

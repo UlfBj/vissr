@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Version** | 1.2.0 |
+| **Version** | 1.3.0 |
 | **Status** | Draft, derived from the VISSR reference implementation (release v3.3.0), with the deviations D2-D4, D6, D7, D9-D12 and D14-D18 of that release corrected, and D13 corrected for all state storages but Apache IoTDB, see [Annex B](#annex-b-implementation-notes-and-known-deviations-in-v330-informative) |
 | **Copyright** | (C) 2026 Ford Motor Company. Licensed under the license in the LICENSE file of this repository. |
 
@@ -954,8 +954,8 @@ The **action** tells what a message on `outputChan` is. A message on `inputChan`
 The feeder sends one subscribe, when it has started. After that the vehicle side decides, on its own, which signals to report and how often, and it reports the changes.
 This makes the vehicle side as little intrusive as possible: it needs no knowledge of the signals that the feeder is interested in, and it is not asked for values at a pace that is set by someone else.
 Until it is subscribed to, a vehicle interface manager SHOULD report nothing. It SHOULD report the current value of each signal when it is subscribed to, so that a Get request gets a value at once.
-Read is for a manager that has a need to read a signal on request, e.g. when the capture period of a signal, which a later version of the conversion file has, says so. The feeder in this version does not send it,
-so a manager that cannot read on request can ignore it.
+Read is for a manager that has a need to read a signal on request, e.g. because the capture period of a signal in the conversion file (format 2, [section 8.5](#85-data-conversion)) says so.
+The feeder reads the capture period but does not send read requests, as a subscribed vehicle side decides the pace itself, so a manager that cannot read on request can ignore it.
 
 | Channel | Direction | The vehicle client | `Name` is | `Value` is | Capacity |
 |---------|-----------|--------------------|-----------|------------|----------|
@@ -977,7 +977,7 @@ What the template does with the data between the channels and the server side:
 | vehicle to VSS | an empty `Name` | Ignored. |
 | VSS to vehicle | a `set` message for a signal in the scope of the feeder, and in the map file | The vehicle client gets `Name` as the vehicle domain name, and the converted `Value`. |
 | VSS to vehicle | a signal in the scope, but a value that cannot be converted, or a signal that is not in the map file | The vehicle client gets a `Value` that begins with `viss-inline:`. `Name` is the vehicle name or, for a signal that is not in the map file, the VSS path. |
-| both | no map file, or one without entries | No conversion: names and values are passed on as they are. |
+| both | the map file cannot be read, or is not valid | The feeder does not start, and says why. Names and values are never passed on unconverted by mistake. Use `-n` to run without conversion. |
 | both | the feeder is started with the option `-n` | No conversion: the *map and scale* function is not used, and names and values are passed on as they are. The vehicle client then gets, and gives, VSS names and values. The map file and the scaling file are not read. |
 
 **The option `-n` (no conversion).** It is for a vehicle side that already has the VSS names and values, or for a simulation that uses data in the VSS format.
@@ -1139,6 +1139,28 @@ The conversion is applied in both directions: *vehicle to VSS* before a datapoin
 *VSS to vehicle* on a `set` message. A value that cannot be converted (not in the enumeration, not a number, a zero `A` in the inverse of a linear function)
 is reported with the in-line error `viss-inline:Data-conversion-failed` ([section 7.2](#72-state-update)).
 
+#### 8.5.1 The map file formats
+
+The map file is versioned, and the feeder template reads both versions that the Domain Conversion Tool writes (`--cvtformat 1` and `--cvtformat 2`, the default). The format is described in the README of the tool.
+All integers are little endian. A record is `mapIndex uint16 | nameLength uint8 | name | type uint8 | datatype uint8 | convertIndex uint16`, and format 2 adds `capturePeriod uint16` at the end of every record.
+`mapIndex` is the index in the file of the other signal of the pair, the VSS signal of a vehicle signal and the other way around.
+
+| Format | Starts with | Has capture period |
+|--------|-------------|--------------------|
+| 1 | the first record | no |
+| 2 | a 9 byte header: `0xFF 0xFF 0x00 "CVT"`, the format version `uint8`, and the number of records `uint16` | yes |
+
+A reader tells the formats apart by the first three bytes. They cannot start a format 1 record, as no record has the `mapIndex` 65535 and an empty name. A reader MUST reject a format version that it does not know,
+and a file that is not consistent (a truncated record, a different number of records than the header says, a `mapIndex` outside the file, an empty name). The feeder template then does not start.
+The feeder template does not accept less than a complete valid file: it does not run with a part of one.
+
+The **capture period** is `0` for no read requests, `1` to `14999` for milliseconds, and `15001` to `65535` for seconds after 15000 has been subtracted. `15000` is reserved, and is rejected. The record of a vehicle signal holds its *normal* period,
+and the record of the VSS signal that it is paired with holds the *fast* period of the vehicle signal. A format 1 file has no capture period, which the feeder template then treats as 0.
+**The feeder template reads the capture periods, and does not use them**: it sends no read requests, as the vehicle side is subscribed to and decides the pace. They are available to a vehicle interface manager through `FeederMap.CapturePeriod`
+and `FastCapturePeriod`.
+
+The feeder template sorts the entries by name when it has read the file, as the conversion searches by name, and adjusts `mapIndex` accordingly, so a file that was not sorted is read correctly too.
+
 ### 8.6 Multiple feeders
 
 - Give each feeder a different scope, and make sure that no signal belongs to two scopes ([section 4.4](#44-feeder-side)). Typical cases are
@@ -1170,9 +1192,10 @@ The specification uses [semantic versioning](https://semver.org/) `MAJOR.MINOR.P
   that implements `X.Z`, for the features that both have.
 - A **MAJOR** change is not backward compatible.
 
-This document is version **1.2.0**. Versions 1.0.0 to 1.2.0 have no version negotiation, a component cannot find out the version of the other.
+This document is version **1.3.0**. Versions 1.0.0 to 1.3.0 have no version negotiation, a component cannot find out the version of the other.
 Version 1.1.0 added [section 8.4.1](#841-vehicle-client-interface-implementation). Version 1.2.0 extends the interface of the vehicle interface manager with the operations *read* and *subscribe*,
-adds the option `-n` of the feeder template, and changes how a vehicle interface manager is selected. The messages and the data model of 1.0.1 are unchanged.
+adds the option `-n` of the feeder template, and changes how a vehicle interface manager is selected.
+Version 1.3.0 makes the feeder template read both formats of the conversion file ([section 8.5](#85-data-conversion)). The messages and the data model of 1.0.1 are unchanged.
 
 ### 9.2 Rules for extension
 
