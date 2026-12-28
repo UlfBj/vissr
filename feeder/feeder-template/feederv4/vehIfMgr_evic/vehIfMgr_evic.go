@@ -38,7 +38,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"sync"
 	"time"
 
@@ -72,7 +71,7 @@ func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, output
 	bus := newEvicBus(evicRxPort, evicNodeUrl)
 	if err := bus.Start(); err != nil {
 		utils.Error.Printf("initVehicleInterfaceMgr: cannot listen for the vehicle interface node, err = %s", err)
-		os.Exit(1)
+		feederExit(1)
 	}
 	runVehicleInterfaceMgr(bus, inputChan, outputChan)
 }

@@ -82,7 +82,7 @@ func initVehicleInterfaceMgr(fMap []FeederMap, inputChan chan DomainData, output
 	trip, err := loadSimulation(fMap, simTripDataFile)
 	if err != nil {
 		utils.Error.Printf("initVehicleInterfaceMgr: %s", err)
-		os.Exit(1)
+		feederExit(1)
 	}
 	runVehicleInterfaceMgr(newSimBus(fMap, trip, nil), inputChan, outputChan)
 }

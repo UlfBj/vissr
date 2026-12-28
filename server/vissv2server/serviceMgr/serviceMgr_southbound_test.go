@@ -482,3 +482,19 @@ func TestGet_MissingDatapointIsNotADatabaseError(t *testing.T) {
 		t.Errorf("sqlite: value = %q; want %q", got, utils.InlineErrorDataNotAvailable)
 	}
 }
+
+// A deregistration has no socket file: the server must remove the feeder, and not try to connect to it.
+func TestHandleFeederRegistration_DeregRemovesTheFeeder(t *testing.T) {
+	resetFeederGlobals()
+	server, client := net.Pipe()
+	defer client.Close()
+	feederRegList = []FeederRegElem{{Name: "A", InfoType: "Data", Conn: server, ChannelIndex: 0}, {Name: "B", InfoType: "Data", ChannelIndex: 1}}
+	regChan := make(chan FeederRegElem, 1)
+	handleFeederRegistration(decodeFeederRegRequest(regRequest("dereg", "A"), "1"), regChan)
+	if len(feederRegList) != 1 || feederRegList[0].Name != "B" {
+		t.Errorf("registered feeders = %+v; want B only", feederRegList)
+	}
+	if got := (<-regChan).Name; got != `["B"]` {
+		t.Errorf("name list = %s", got)
+	}
+}

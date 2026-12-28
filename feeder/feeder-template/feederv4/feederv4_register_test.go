@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,13 +59,16 @@ func startRegServer(t *testing.T, reply string) (sockFile string, requests <-cha
 
 func TestFeederRegister_SendsNameAndReturnsTheSockfile(t *testing.T) {
 	sock, requests := startRegServer(t, `{"action": "reg", "sockfile": "/var/tmp/vissv2/server-feeder-1.sock"}`)
-	got := feederRegister(sock, ConfigData{Name: "feeder1"})
+	got, err := feederRegister(sock, ConfigData{Name: "feeder1"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != "/var/tmp/vissv2/server-feeder-1.sock" {
 		t.Errorf("sockfile = %q; want /var/tmp/vissv2/server-feeder-1.sock", got)
 	}
 	select {
 	case req := <-requests:
-		if req != `{"action": "reg", "name": "feeder1"}` {
+		if req != `{"action":"reg","name":"feeder1"}` {
 			t.Errorf("request = %q; want the reg request for feeder1", req)
 		}
 	case <-time.After(10 * time.Second):
@@ -74,8 +78,15 @@ func TestFeederRegister_SendsNameAndReturnsTheSockfile(t *testing.T) {
 
 func TestFeederRegister_ServerErrorGivesEmptyResult(t *testing.T) {
 	sock, _ := startRegServer(t, `{"action": "error"}`)
-	if got := feederRegister(sock, ConfigData{Name: "f"}); got != "" {
-		t.Errorf("got %q; want empty", got)
+	got, err := feederRegister(sock, ConfigData{Name: "f"})
+	if got != "" || err == nil {
+		t.Fatalf("got %q, %v; want an error", got, err)
+	}
+	// the message is what tells the user what to do
+	for _, part := range []string{`"f"`, "registered already", "restart the server"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not say %q", err, part)
+		}
 	}
 }
 
@@ -97,8 +108,8 @@ func TestFeederRegister_MalformedResponsesGiveEmptyResult(t *testing.T) {
 					t.Fatalf("panicked: %v", r)
 				}
 			}()
-			if got := feederRegister(sock, ConfigData{Name: "f"}); got != "" {
-				t.Errorf("got %q; want empty", got)
+			if got, err := feederRegister(sock, ConfigData{Name: "f"}); got != "" || err == nil {
+				t.Errorf("got %q, %v; want an error", got, err)
 			}
 		})
 	}
@@ -107,14 +118,15 @@ func TestFeederRegister_MalformedResponsesGiveEmptyResult(t *testing.T) {
 // The server closes the connection without answering.
 func TestFeederRegister_NoResponseGivesEmptyResult(t *testing.T) {
 	sock, _ := startRegServer(t, "")
-	if got := feederRegister(sock, ConfigData{Name: "f"}); got != "" {
-		t.Errorf("got %q; want empty", got)
+	if got, err := feederRegister(sock, ConfigData{Name: "f"}); got != "" || err == nil {
+		t.Errorf("got %q, %v; want an error", got, err)
 	}
 }
 
 func TestFeederRegister_NoServerGivesEmptyResult(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "nothing-listens-here.sock")
-	if got := feederRegister(missing, ConfigData{Name: "f"}); got != "" {
-		t.Errorf("got %q; want empty", got)
+	got, err := feederRegister(missing, ConfigData{Name: "f"})
+	if got != "" || err == nil || !strings.Contains(err.Error(), "is the server running") {
+		t.Errorf("got %q, %v; want an error that asks if the server is running", got, err)
 	}
 }

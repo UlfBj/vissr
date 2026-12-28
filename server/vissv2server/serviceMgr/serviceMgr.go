@@ -1128,7 +1128,9 @@ func initFeederRegServer(feederRegChan chan FeederRegElem) {
 			}
 		}
 		if feederRegElem.InfoType != "error"{
-			time.Sleep(3 * time.Second)  //wait some time for the feeder to be ready for a connect request
+			if feederRegElem.InfoType != "dereg" {
+				time.Sleep(3 * time.Second)  //wait some time for the feeder to be ready for a connect request
+			}
 			feederRegChan <- feederRegElem
 			feederRegElem = <- feederRegChan  //updated list of feeder names on Name element
 			err := json.Unmarshal([]byte(feederRegElem.Name), &feederNameList)
@@ -1937,7 +1939,9 @@ func handleFeederNotificationMessage(feederMessage string, feederNotification bo
 // registration acknowledgement. Extracted from ServiceMgrInit in
 // follow-up PR B to #129.
 func handleFeederRegistration(feederReq FeederRegElem, feederRegChan chan FeederRegElem) {
-	connectToFeeder(&feederReq)
+	if feederReq.InfoType != "dereg" { // there is nothing to connect to for a feeder that is leaving
+		connectToFeeder(&feederReq)
+	}
 	updateFeederRegList(feederReq)
 	feederRegChan <- createFeederNameList()
 }
